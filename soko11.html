@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="fi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Sokoban — Tikku-ukko varastomies</title>
+<style>
+  body {
+    font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+    margin: 18px;
+    background: linear-gradient(180deg, #f7fbff, #eef7ff);
+    color: #042;
+  }
+  h1 { font-size: 18px; margin: 0 0 10px; }
+  #game-wrap { display: flex; gap: 18px; align-items: flex-start; }
+  .board {
+    display: grid;
+    grid-template-columns: repeat(var(--cols, 6), 1fr);
+    grid-template-rows: repeat(var(--rows, 6), 1fr);
+    width: 420px;
+    height: 420px;
+    gap: 6px;
+    background: #d9eef8;
+    padding: 12px;
+    border-radius: 14px;
+    box-shadow: 0 8px 30px rgba(10, 40, 70, 0.08);
+  }
+  .cell {
+    background: #fff;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    position: relative;
+  }
+  .cell.wall { background: #2b6b8f; }
+  .cell.goal { background: radial-gradient(circle, #9ef5b0 10%, #3acb70 90%); }
+  .box {
+    width: 70%;
+    height: 70%;
+    background: linear-gradient(180deg, #ff8c3b, #ffb86b);
+    border-radius: 8px;
+    transition: transform 0.15s;
+  }
+  .player svg {
+    width: 80%;
+    height: 80%;
+    animation: bounce 1s infinite ease-in-out;
+    filter: drop-shadow(0 0 3px rgba(0,0,0,0.2));
+  }
+  @keyframes bounce {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-3px); }
+  }
+  button {
+    margin: 4px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 0;
+    background: linear-gradient(180deg, #fff, #f3f6ff);
+    cursor: pointer;
+    box-shadow: 0 3px 10px rgba(10, 40, 70, 0.06);
+  }
+  .hud {
+    margin-top: 10px;
+    padding: 10px;
+    background: #fff;
+    border-radius: 8px;
+    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.05);
+  }
+  /* Voittoanimaatio */
+  #winAnimation {
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    background: rgba(255,255,255,0.8);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 40px;
+    font-weight: bold;
+    color: #2b6b8f;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 1s;
+  }
+  #winAnimation.show {
+    opacity: 1;
+    animation: pop 2s ease-in-out;
+  }
+  @keyframes pop {
+    0% { transform: scale(0.8); }
+    50% { transform: scale(1.2); color: #3acb70; }
+    100% { transform: scale(1); color: #2b6b8f; }
+  }
+</style>
+</head>
+<body>
+<h1>Sokoban — Rakennustila</h1>
+<div id="game-wrap">
+  <div class="board" id="board"></div>
+  <div id="help">
+    <div><strong>Ohjeet</strong></div>
+    <div>Valitse ensin mitä haluat sijoittaa: seinä, laatikko, maali tai ukko. Klikkaa sitten ruutua laudalla.</div>
+    
+    <div class="hud">
+      <button id="modeWall">Seinä</button>
+      <button id="modeBox">Laatikko</button>
+      <button id="modeGoal">Maalipaikka</button>
+      <button id="modePlayer">Ukko</button>
+      <button id="startGame">Aloita peli</button>
+    </div>
+
+    <div class="hud">
+      <button id="undoMove">Peru siirto</button>
+      <button id="toggleSound">🔈 Äänet päälle/pois</button>
+    </div>
+
+    <div class="hud">
+      <button id="copyLayout">Kopioi kenttä leikepöydälle</button>
+      <button id="saveLayout">Tallenna kenttä tiedostoon</button>
+      <input type="file" id="loadFile" accept=".json" hidden>
+      <button id="loadLayout">Lataa kenttä tiedostosta</button>
+    </div>
+
+    <div class="hud">
+      <label>Kentän koko: 
+        <input type="number" id="sizeInput" min="4" max="12" value="6" style="width:50px">
+      </label>
+      <button id="resizeBoard">Muuta</button>
+    </div>
+  </div>
+</div>
+
+<div id="winAnimation">🎉 Onneksi olkoon! 🎉</div>
+
+<script>
+let ROWS = 6, COLS = 6;
+let grid = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+let boxes = [], goals = [], player = null, editMode = 'wall', moves = [], soundOn = true;
+const CELL_EMPTY = 0, CELL_WALL = 1, CELL_GOAL = 2;
+const board = document.getElementById('board');
+
+const AudioCtx = window.AudioContext || window.webkitAudioContext; 
+let ctx;
+function playTone(f, dur = 0.15) {
+  if (!soundOn) return;
+  if (!ctx) ctx = new AudioCtx();
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.connect(g); g.connect(ctx.destination);
+  o.frequency.value = f; o.start();
+  g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dur);
+  o.stop(ctx.currentTime + dur + 0.02);
+}
+
+function render() {
+  board.innerHTML = '';
+  board.style.setProperty('--cols', COLS);
+  board.style.setProperty('--rows', ROWS);
+
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const d = document.createElement('div');
+      d.className = 'cell';
+      if (grid[r][c] === CELL_WALL) d.classList.add('wall');
+      if (grid[r][c] === CELL_GOAL) d.classList.add('goal');
+      if (boxes.some(b => b.r === r && b.c === c)) {
+        const bEl = document.createElement('div');
+        bEl.className = 'box';
+        d.appendChild(bEl);
+      }
+      if (player && player.r === r && player.c === c) {
+        const p = document.createElement('div');
+        p.className = 'player';
+        p.innerHTML = `
+          <svg viewBox="0 0 64 64">
+            <circle cx="32" cy="12" r="7" fill="#ffda79" stroke="#222" stroke-width="1.5"/>
+            <circle cx="30" cy="10" r="1.5" fill="#000"/>
+            <circle cx="34" cy="10" r="1.5" fill="#000"/>
+            <path d="M28 14 q4 4 8 0" stroke="#000" stroke-width="1.5" fill="none"/>
+            <rect x="26" y="20" width="12" height="16" fill="#3b82f6" rx="3"/>
+            <line x1="26" y1="24" x2="18" y2="30" stroke="#222" stroke-width="2" stroke-linecap="round"/>
+            <line x1="38" y1="24" x2="46" y2="30" stroke="#222" stroke-width="2" stroke-linecap="round"/>
+            <line x1="30" y1="36" x2="26" y2="50" stroke="#222" stroke-width="2.5" stroke-linecap="round"/>
+            <line x1="34" y1="36" x2="38" y2="50" stroke="#222" stroke-width="2.5" stroke-linecap="round"/>
+          </svg>`;
+        d.appendChild(p);
+      }
+      d.onclick = () => onCellClick(r, c);
+      board.appendChild(d);
+    }
+  }
+}
+
+function onCellClick(r, c) {
+  if (gameRunning) return;
+  if (editMode === 'wall') grid[r][c] = grid[r][c] === CELL_WALL ? CELL_EMPTY : CELL_WALL;
+  else if (editMode === 'goal') grid[r][c] = grid[r][c] === CELL_GOAL ? CELL_EMPTY : CELL_GOAL;
+  else if (editMode === 'box') {
+    const i = boxes.findIndex(b => b.r === r && b.c === c);
+    if (i > -1) boxes.splice(i, 1); else boxes.push({ r, c });
+  } else if (editMode === 'player') player = { r, c };
+  render();
+}
+
+// controls
+document.getElementById('modeWall').onclick = () => editMode = 'wall';
+document.getElementById('modeBox').onclick = () => editMode = 'box';
+document.getElementById('modeGoal').onclick = () => editMode = 'goal';
+document.getElementById('modePlayer').onclick = () => editMode = 'player';
+document.getElementById('toggleSound').onclick = () => { soundOn = !soundOn; alert(soundOn ? 'Äänet päällä' : 'Äänet pois'); };
+
+let gameRunning = false;
+document.getElementById('startGame').onclick = () => {
+  if (!player) { alert('Aseta ukko ennen pelaamista!'); return; }
+  gameRunning = true; playTone(600);
+};
+
+document.addEventListener('keydown', e => {
+  if (!gameRunning) return;
+  let dr = 0, dc = 0;
+  if (e.key === 'ArrowUp') dr = -1;
+  else if (e.key === 'ArrowDown') dr = 1;
+  else if (e.key === 'ArrowLeft') dc = -1;
+  else if (e.key === 'ArrowRight') dc = 1;
+  else return;
+  move(dr, dc);
+});
+
+function move(dr, dc) {
+  const nr = player.r + dr, nc = player.c + dc;
+  if (nr < 0 || nr >= ROWS || nc < 0 || nc >= COLS) return;
+  if (grid[nr][nc] === CELL_WALL) return;
+  const bi = boxes.findIndex(b => b.r === nr && b.c === nc);
+  moves.push(JSON.stringify({ grid, boxes, player }));
+  if (bi === -1) {
+    player = { r: nr, c: nc };
+    playTone(700);
+  } else {
+    const br = nr + dr, bc = nc + dc;
+    if (br < 0 || br >= ROWS || bc < 0 || bc >= COLS) return;
+    if (grid[br][bc] === CELL_WALL) return;
+    if (boxes.some(b => b.r === br && b.c === bc)) return;
+    boxes[bi] = { r: br, c: bc };
+    player = { r: nr, c: nc };
+    playTone(500);
+  }
+  render();
+  setTimeout(checkWin, 100); // Odota hetki ennen voiton tarkistusta
+}
+
+document.getElementById('undoMove').onclick = () => {
+  if (moves.length > 0) {
+    const prev = JSON.parse(moves.pop());
+    grid = prev.grid; boxes = prev.boxes; player = prev.player;
+    render();
+  }
+};
+
+function checkWin() {
+  if (boxes.every(b => grid[b.r][b.c] === CELL_GOAL)) {
+    playTone(1000);
+    gameRunning = false;
+    const anim = document.getElementById('winAnimation');
+    anim.classList.add('show');
+    setTimeout(() => anim.classList.remove('show'), 3000);
+  }
+}
+
+function exportLayout() {
+  return JSON.stringify({ grid, boxes, goals, player, ROWS, COLS }, null, 2);
+}
+document.getElementById('copyLayout').onclick = () => {
+  navigator.clipboard.writeText(exportLayout());
+  alert('Kenttä kopioitu leikepöydälle!');
+};
+document.getElementById('saveLayout').onclick = () => {
+  const blob = new Blob([exportLayout()], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'sokoban_kentta.json';
+  a.click();
+};
+document.getElementById('loadLayout').onclick = () => {
+  document.getElementById('loadFile').click();
+};
+document.getElementById('loadFile').onchange = e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const data = JSON.parse(reader.result);
+    grid = data.grid; boxes = data.boxes; goals = data.goals; player = data.player;
+    ROWS = data.ROWS || grid.length; COLS = data.COLS || grid[0].length;
+    render();
+  };
+  reader.readAsText(file);
+};
+
+// kentän koon muuttaminen
+document.getElementById('resizeBoard').onclick = () => {
+  const size = parseInt(document.getElementById('sizeInput').value);
+  if (isNaN(size) || size < 4 || size > 12) {
+    alert('Anna koko välillä 4–12');
+    return;
+  }
+  ROWS = size;
+  COLS = size;
+  grid = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+  boxes = [];
+  goals = [];
+  player = null;
+  render();
+};
+
+render();
+</script>
+<h4>
+Sokoban är ett klassiskt pusselspel där du skjuter lådor till markerade platser i ett lager, och <br>du kan bara skjuta en låda i taget. Spelet går ut på att använda logik och strategi för att <br>lösa varje nivå och flytta alla lådor till sina förutbestämda målplatser. Du kan inte gå <br>genom väggar eller lådor, och du kan inte dra lådor, bara skjuta dem. <br>I just det här spelet måste du först bygga förrådet: lägg till väggar, <br>lådor, målplatser och gubben: sen kan du eller någon annan lösa problemet!
+<br>
+Spelets mål: Flytta alla lådor till lagringsplatserna.
+<br>
+Spelregler:
+<br>
+Du kan röra dig upp, ner, vänster och höger.<br>
+Du kan inte gå igenom väggar eller lådor.<br>
+Du kan bara skjuta en låda åt gången.<br>
+Du kan inte dra lådor.<br>
+Utmaningar: Varje nivå är ett unikt logiskt problem som kräver strategisk planering.
+</h4>
+</body>
+</html>
